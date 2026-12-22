@@ -1,0 +1,4 @@
+interface:
+  display_name: "Verify G1"
+  short_description: "Run G1 runtime integrity checks"
+  default_prompt: "Run the full G1 integrity suite and synthetic dry-run."
