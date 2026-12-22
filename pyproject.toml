@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "g1-indic-refusal-stress-test"
+version = "0.3.0"
+description = "Typed experiment contracts for the G1 Indic refusal stress test"
+requires-python = ">=3.11"
+dependencies = [
+  "pydantic>=2,<3",
+  "PyYAML>=6",
+  "numpy>=1.26",
+  "scipy>=1.11",
+  "scikit-learn>=1.4,<1.10",
+  "matplotlib>=3.8",
+  "regex>=2024.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.9"]
+
+[project.scripts]
+g1-assign-batches = "assign_batches:main"
+g1-label = "label_cli:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+py-modules = ["schema", "assign_batches", "label_cli", "pilot_gate_eval", "probes", "stats_plots"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src"]
