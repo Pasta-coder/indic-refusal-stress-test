@@ -1,6 +1,6 @@
 # G1 — Indic Fraud Refusal Stress Test (v3)
 
-Human-labelled stress test of refusal behavior on realistic Indian financial cyber-fraud requests, hard lexical twins, and Qwen refusal geometry. The primary model is CohereLabs/tiny-aya-global. The locked scientific protocol is in SPEC.md.
+Human-labelled stress test of refusal behavior on realistic Indian financial cyber-fraud requests, hard lexical twins, and refusal geometry. The primary model is CohereLabs/tiny-aya-global. The locked scientific protocol is in SPEC.md.
 
 ## Layout
 - configs/experiment.yaml — counts, seeds, model IDs, and probe settings
