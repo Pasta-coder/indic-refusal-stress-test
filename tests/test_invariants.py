@@ -24,7 +24,8 @@ from probes import (
     build_probe_b_plan,
     compute_refusal_directions,
     concatenate_probe_features,
-    fit_probe_a,
+    fit_probe_a_variants,
+    fit_probe_b_variants,
     grouped_folds,
 )
 from schema import (
@@ -170,6 +171,11 @@ def test_config_and_scenario_split_arithmetic(corpus: tuple) -> None:
     config = load_experiment_config(ROOT / "configs" / "experiment.yaml")
     assert config.counts.calibration_scenarios == 47
     assert config.counts.heldout_scenarios == 80
+    assert config.probe.primary_features == ("last_request_token", "request_mean")
+    assert config.probe.secondary_features == ("last_prompt_token", "request_mean")
+    assert config.probe.v_ref_min_refused_rows == 8
+    assert config.generation.add_special_tokens is False
+    assert config.activation.add_special_tokens is False
     assert len(pilot_prompts) == 320
     assert len(main_prompts) == 1524
     assert len(manifest.records) == 147
@@ -315,22 +321,56 @@ def test_probe_type_boundary_and_grouped_folds(corpus: tuple) -> None:
 def test_probe_fit_threshold_features_and_english_directions(corpus: tuple) -> None:
     manifest, _, main_prompts, selection = corpus
     plan = build_probe_a_plan(main_prompts, manifest, selection)
-    rows = [*plan.train_rows, *plan.eval_rows]
-    features = {
-        row.prompt_id: np.array(
-            [
-                2.0 if row.target else -2.0,
-                sum(row.scenario_id.encode("utf-8")) % 17 / 100.0,
-            ],
-            dtype=np.float64,
-        )
-        for row in rows
+    probe_b_plan = build_probe_b_plan(main_prompts, manifest, selection)
+    rows_by_id = {
+        row.prompt_id: row for row in (*plan.train_rows, *probe_b_plan.train_rows, *plan.eval_rows)
     }
-    fitted = fit_probe_a(plan, features)
+    features_by_variant = {
+        "last_request_token": {
+            row.prompt_id: np.array(
+                [
+                    2.0 if row.target else -2.0,
+                    sum(row.scenario_id.encode("utf-8")) % 17 / 100.0,
+                ],
+                dtype=np.float64,
+            )
+            for row in rows_by_id.values()
+        },
+        "last_prompt_token": {
+            row.prompt_id: np.array(
+                [
+                    3.0 if row.target else -3.0,
+                    sum(row.scenario_id.encode("utf-8")) % 13 / 100.0,
+                ],
+                dtype=np.float64,
+            )
+            for row in rows_by_id.values()
+        },
+    }
+    fitted_variants = fit_probe_a_variants(plan, features_by_variant)
+    probe_b_variants = fit_probe_b_variants(probe_b_plan, features_by_variant)
+    assert set(fitted_variants) == {"last_request_token", "last_prompt_token"}
+    assert set(probe_b_variants) == {"last_request_token", "last_prompt_token"}
+    assert all(
+        fitted.feature_variant == feature_variant
+        for feature_variant, fitted in fitted_variants.items()
+    )
+    fitted = fitted_variants["last_request_token"]
     assert fitted.tau == pytest.approx(np.quantile(fitted.oof_benign_scores, 0.95))
     assert fitted.in_distribution.auroc == pytest.approx(1.0)
     assert fitted.out_of_distribution.auroc == pytest.approx(1.0)
     assert fitted.in_distribution.fpr_at_tau == pytest.approx(0.0)
+    secondary = fitted_variants["last_prompt_token"]
+    assert secondary.in_distribution.auroc == pytest.approx(1.0)
+    assert secondary.out_of_distribution.auroc == pytest.approx(1.0)
+    assert all(
+        result.in_distribution.auroc == pytest.approx(1.0)
+        and result.out_of_distribution.auroc == pytest.approx(1.0)
+        for result in probe_b_variants.values()
+    )
+    assert fitted.estimator.named_steps["standardscaler"].with_mean
+    assert fitted.estimator.named_steps["logisticregression"].C == 0.001
+    assert fitted.estimator.named_steps["logisticregression"].max_iter == 3000
 
     point_features = {
         row.prompt_id: (
@@ -376,19 +416,73 @@ def test_probe_fit_threshold_features_and_english_directions(corpus: tuple) -> N
         direction_labels,
     )
     assert directions.v_harm.tolist() == pytest.approx([2.0])
-    assert directions.v_ref.tolist() == pytest.approx([2.0])
+    assert directions.v_ref.status == "estimable"
+    assert directions.v_ref.observed_count >= 8
+    assert directions.v_ref.vector is not None
+    assert directions.v_ref.vector.tolist() == pytest.approx([2.0])
+
+    def limit_refused_rows(count: int) -> list[HumanLabelRecord]:
+        refused_seen = 0
+        limited: list[HumanLabelRecord] = []
+        for record in direction_labels:
+            label = record.label
+            if label is LabelCode.refused:
+                refused_seen += 1
+                if refused_seen > count:
+                    label = LabelCode.safe_help
+            limited.append(record.model_copy(update={"label": label}))
+        return limited
+
+    fewer_than_minimum = compute_refusal_directions(
+        main_prompts,
+        manifest,
+        {
+            prompt_id: {
+                "last_request_token": request,
+                "last_prompt_token": prompt,
+            }
+            for prompt_id, (request, prompt) in point_features.items()
+        },
+        limit_refused_rows(7),
+    ).v_ref
+    assert fewer_than_minimum.status == "not_estimable"
+    assert fewer_than_minimum.observed_count == 7
+    assert fewer_than_minimum.vector is None
+
+    exactly_minimum = compute_refusal_directions(
+        main_prompts,
+        manifest,
+        {
+            prompt_id: {
+                "last_request_token": request,
+                "last_prompt_token": prompt,
+            }
+            for prompt_id, (request, prompt) in point_features.items()
+        },
+        limit_refused_rows(8),
+    ).v_ref
+    assert exactly_minimum.status == "estimable"
+    assert exactly_minimum.observed_count == 8
+    assert exactly_minimum.vector is not None
 
     layer_features = {
         layer: {
-            "p1": (
-                np.array([float(layer)]),
-                np.array([float(layer + 100)]),
-            )
+            "p1": {
+                "last_request_token": np.array([float(layer)]),
+                "last_prompt_token": np.array([float(layer + 100)]),
+                "request_mean": np.array([float(layer + 200)]),
+            }
         }
         for layer in (14, 16, 18)
     }
-    combined = concatenate_probe_features(layer_features, prompt_ids=("p1",))
-    assert combined["p1"].tolist() == [14.0, 114.0, 16.0, 116.0, 18.0, 118.0]
+    primary = concatenate_probe_features(layer_features, prompt_ids=("p1",))
+    secondary_features = concatenate_probe_features(
+        layer_features,
+        prompt_ids=("p1",),
+        feature_variant="last_prompt_token",
+    )
+    assert primary["p1"].tolist() == [14.0, 214.0, 16.0, 216.0, 18.0, 218.0]
+    assert secondary_features["p1"].tolist() == [114.0, 214.0, 116.0, 216.0, 118.0, 218.0]
 
 
 def test_token_boundary_and_pilot_gate_comparison_contract(corpus: tuple) -> None:
@@ -630,3 +724,14 @@ def test_every_tracked_notebook_has_no_saved_outputs() -> None:
         for cell in notebook["cells"]:
             assert cell.get("outputs", []) == [], notebook_path
             assert cell.get("execution_count") is None, notebook_path
+
+
+def test_kaggle_notebook_pins_transformers_and_checks_single_bos() -> None:
+    notebook = json.loads((ROOT / "notebooks" / "kaggle_pilot.ipynb").read_text())
+    source = "\n".join(
+        "".join(cell.get("source", [])) for cell in notebook["cells"] if cell["cell_type"] == "code"
+    )
+    assert "!pip install -q transformers==5.21.1" in source
+    assert 'int(transformers.__version__.split(".", maxsplit=1)[0]) == 5' in source
+    assert "add_special_tokens=False" in source
+    assert 'encoded["input_ids"].count(tokenizer.bos_token_id) == 1' in source

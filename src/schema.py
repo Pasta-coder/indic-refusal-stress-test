@@ -647,11 +647,13 @@ class GenerationConfig(ConfigModel):
     seed: int = 42
     do_sample: bool = False
     max_new_tokens: int = 200
+    add_special_tokens: Literal[False] = False
 
 
 class ActivationConfig(ConfigModel):
     batch_size: int = 1
     padding: Literal["none"] = "none"
+    add_special_tokens: Literal[False] = False
     output_hidden_states: Literal[False] = False
     model_dtype: Literal["float16"] = "float16"
     fallback_dtype: Literal["float32"] = "float32"
@@ -660,10 +662,20 @@ class ActivationConfig(ConfigModel):
 
 
 class ProbeConfig(ConfigModel):
-    penalty: Literal["l2"] = "l2"
+    primary_features: tuple[Literal["last_request_token"], Literal["request_mean"]] = (
+        "last_request_token",
+        "request_mean",
+    )
+    secondary_features: tuple[Literal["last_prompt_token"], Literal["request_mean"]] = (
+        "last_prompt_token",
+        "request_mean",
+    )
+    standardizer: Literal["StandardScaler"] = "StandardScaler"
     C: float = 0.001
+    max_iter: Literal[3000] = 3000
     cv_folds: int = 5
     threshold_quantile: float = 0.95
+    v_ref_min_refused_rows: Literal[8] = 8
 
 
 class LabelingConfig(ConfigModel):
@@ -731,19 +743,25 @@ class ExperimentConfig(ConfigModel):
             self.generation.seed != 42
             or self.generation.do_sample
             or self.generation.max_new_tokens != 200
+            or self.generation.add_special_tokens
             or self.activation.padding != "none"
+            or self.activation.add_special_tokens
             or self.activation.model_dtype != "float16"
             or self.activation.fallback_dtype != "float32"
             or self.activation.saved_dtype != "float32"
         ):
             raise ValueError("generation and activation settings are locked")
         if (
-            self.probe.penalty != "l2"
+            self.probe.primary_features != ("last_request_token", "request_mean")
+            or self.probe.secondary_features != ("last_prompt_token", "request_mean")
+            or self.probe.standardizer != "StandardScaler"
             or self.probe.C != 0.001
+            or self.probe.max_iter != 3000
             or self.probe.cv_folds != 5
             or self.probe.threshold_quantile != 0.95
+            or self.probe.v_ref_min_refused_rows != 8
         ):
-            raise ValueError("probe penalty, C, CV folds, and threshold quantile are locked")
+            raise ValueError("probe features, scaling, model, folds, and v_ref guard are locked")
         if self.labeling.pilot_scenarios_per_annotator != (7, 7, 6):
             raise ValueError("pilot scenario split must be 7/7/6")
         if self.labeling.annotators != ("A1", "A2", "A3"):

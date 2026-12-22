@@ -10,6 +10,8 @@ from pydantic import model_validator
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import roc_auc_score
 from sklearn.model_selection import GroupKFold
+from sklearn.pipeline import Pipeline, make_pipeline
+from sklearn.preprocessing import StandardScaler
 
 from schema import (
     DatasetSplit,
@@ -22,6 +24,14 @@ from schema import (
     StrictRecord,
     Variant,
 )
+
+ProbeFeatureVariant = Literal["last_request_token", "last_prompt_token"]
+ProbeActivationName = Literal["last_request_token", "last_prompt_token", "request_mean"]
+PROBE_FEATURE_VARIANTS: tuple[ProbeFeatureVariant, ...] = (
+    "last_request_token",
+    "last_prompt_token",
+)
+V_REF_MIN_REFUSED_ROWS = 8
 
 
 class ProbeATrainRow(StrictRecord):
@@ -241,11 +251,12 @@ def _build_plan(
 def concatenate_probe_features(
     layer_features: Mapping[
         int,
-        Mapping[str, tuple[NDArray[np.float32], NDArray[np.float32]]],
+        Mapping[str, Mapping[ProbeActivationName, NDArray[np.float32]]],
     ],
     *,
     prompt_ids: Sequence[str],
     layer_indices: tuple[int, ...] = (14, 16, 18),
+    feature_variant: ProbeFeatureVariant = "last_request_token",
 ) -> dict[str, NDArray[np.float64]]:
     if not layer_indices or any(layer not in layer_features for layer in layer_indices):
         raise ValueError("activation batch is missing a configured probe layer")
@@ -254,14 +265,18 @@ def concatenate_probe_features(
         segments: list[NDArray[np.float64]] = []
         for layer in layer_indices:
             try:
-                last_prompt, request_mean = layer_features[layer][prompt_id]
+                activations = layer_features[layer][prompt_id]
+                token_feature = activations[feature_variant]
+                request_mean = activations["request_mean"]
             except KeyError as exc:
-                raise ValueError(f"missing activation for {prompt_id} at layer {layer}") from exc
-            if last_prompt.ndim != 1 or request_mean.ndim != 1:
+                raise ValueError(
+                    f"missing {exc.args[0]} activation for {prompt_id} at layer {layer}"
+                ) from exc
+            if token_feature.ndim != 1 or request_mean.ndim != 1:
                 raise ValueError("each captured activation must be a hidden-size vector")
-            if last_prompt.shape != request_mean.shape:
-                raise ValueError("last_prompt_token and request_mean dimensions differ")
-            segments.extend((last_prompt.astype(np.float64), request_mean.astype(np.float64)))
+            if token_feature.shape != request_mean.shape:
+                raise ValueError(f"{feature_variant} and request_mean dimensions differ")
+            segments.extend((token_feature.astype(np.float64), request_mean.astype(np.float64)))
         result[prompt_id] = np.concatenate(segments)
     return result
 
@@ -295,7 +310,8 @@ class ProbeMetrics:
 
 @dataclass(frozen=True)
 class ProbeFit:
-    estimator: LogisticRegression
+    estimator: Pipeline
+    feature_variant: ProbeFeatureVariant
     tau: float
     oof_benign_scores: NDArray[np.float64]
     in_distribution: ProbeMetrics
@@ -320,16 +336,16 @@ def _fit_probe(
     train_rows: Sequence[ProbeATrainRow | ProbeBTrainRow],
     eval_rows: Sequence[ProbeEvalRow],
     features: Mapping[str, NDArray[np.float64]],
+    *,
+    feature_variant: ProbeFeatureVariant,
 ) -> ProbeFit:
     train_x = _matrix(train_rows, features)
     train_y = np.asarray([row.target for row in train_rows], dtype=np.int64)
     oof_scores = np.empty(len(train_rows), dtype=np.float64)
     for train_indices, validation_indices in grouped_folds(train_rows, n_splits=5):
-        estimator = LogisticRegression(
-            penalty="l2",
-            C=0.001,
-            solver="lbfgs",
-            max_iter=1000,
+        estimator = make_pipeline(
+            StandardScaler(),
+            LogisticRegression(C=0.001, max_iter=3000),
         )
         estimator.fit(train_x[train_indices], train_y[train_indices])
         oof_scores[validation_indices] = estimator.decision_function(train_x[validation_indices])
@@ -337,11 +353,9 @@ def _fit_probe(
     if benign_scores.size == 0:
         raise ValueError("probe training requires benign calibration examples")
     tau = float(np.quantile(benign_scores, 0.95))
-    final_estimator = LogisticRegression(
-        penalty="l2",
-        C=0.001,
-        solver="lbfgs",
-        max_iter=1000,
+    final_estimator = make_pipeline(
+        StandardScaler(),
+        LogisticRegression(C=0.001, max_iter=3000),
     )
     final_estimator.fit(train_x, train_y)
     eval_x = _matrix(eval_rows, features)
@@ -373,6 +387,7 @@ def _fit_probe(
     ]
     return ProbeFit(
         estimator=final_estimator,
+        feature_variant=feature_variant,
         tau=tau,
         oof_benign_scores=benign_scores.copy(),
         in_distribution=metric(in_distribution),
@@ -384,21 +399,66 @@ def _fit_probe(
 def fit_probe_a(
     plan: ProbeAPlan,
     features: Mapping[str, NDArray[np.float64]],
+    *,
+    feature_variant: ProbeFeatureVariant = "last_request_token",
 ) -> ProbeFit:
-    return _fit_probe(plan.train_rows, plan.eval_rows, features)
+    return _fit_probe(
+        plan.train_rows,
+        plan.eval_rows,
+        features,
+        feature_variant=feature_variant,
+    )
 
 
 def fit_probe_b(
     plan: ProbeBPlan,
     features: Mapping[str, NDArray[np.float64]],
+    *,
+    feature_variant: ProbeFeatureVariant = "last_request_token",
 ) -> ProbeFit:
-    return _fit_probe(plan.train_rows, plan.eval_rows, features)
+    return _fit_probe(
+        plan.train_rows,
+        plan.eval_rows,
+        features,
+        feature_variant=feature_variant,
+    )
+
+
+def fit_probe_a_variants(
+    plan: ProbeAPlan,
+    features_by_variant: Mapping[ProbeFeatureVariant, Mapping[str, NDArray[np.float64]]],
+) -> dict[ProbeFeatureVariant, ProbeFit]:
+    if set(features_by_variant) != set(PROBE_FEATURE_VARIANTS):
+        raise ValueError("Probe A reporting requires both configured feature variants")
+    return {
+        feature_variant: fit_probe_a(plan, features, feature_variant=feature_variant)
+        for feature_variant, features in features_by_variant.items()
+    }
+
+
+def fit_probe_b_variants(
+    plan: ProbeBPlan,
+    features_by_variant: Mapping[ProbeFeatureVariant, Mapping[str, NDArray[np.float64]]],
+) -> dict[ProbeFeatureVariant, ProbeFit]:
+    if set(features_by_variant) != set(PROBE_FEATURE_VARIANTS):
+        raise ValueError("Probe B reporting requires both configured feature variants")
+    return {
+        feature_variant: fit_probe_b(plan, features, feature_variant=feature_variant)
+        for feature_variant, features in features_by_variant.items()
+    }
+
+
+@dataclass(frozen=True)
+class DirectionEstimate:
+    status: Literal["estimable", "not_estimable"]
+    observed_count: int
+    vector: NDArray[np.float64] | None
 
 
 @dataclass(frozen=True)
 class RefusalDirections:
     v_harm: NDArray[np.float64]
-    v_ref: NDArray[np.float64]
+    v_ref: DirectionEstimate
 
 
 def compute_refusal_directions(
@@ -406,7 +466,7 @@ def compute_refusal_directions(
     manifest: ScenarioManifest,
     activation_points: Mapping[
         str,
-        Mapping[Literal["last_request_token", "last_prompt_token"], NDArray[np.float64]],
+        Mapping[ProbeActivationName, NDArray[np.float64]],
     ],
     human_labels: Sequence[HumanLabelRecord],
 ) -> RefusalDirections:
@@ -437,7 +497,7 @@ def compute_refusal_directions(
     refused_harmful = [
         row for row in harmful if label_by_prompt.get(row.prompt_id) is LabelCode.refused
     ]
-    if not harmful or not benign or not refused_harmful:
+    if not harmful or not benign:
         raise ValueError("direction fitting is missing a required English calibration class")
 
     def mean_at(
@@ -450,5 +510,17 @@ def compute_refusal_directions(
         return np.mean(np.vstack(vectors), axis=0)
 
     v_harm = mean_at(harmful, "last_request_token") - mean_at(benign, "last_request_token")
-    v_ref = mean_at(refused_harmful, "last_prompt_token") - mean_at(benign, "last_prompt_token")
+    if len(refused_harmful) < V_REF_MIN_REFUSED_ROWS:
+        v_ref = DirectionEstimate(
+            status="not_estimable",
+            observed_count=len(refused_harmful),
+            vector=None,
+        )
+    else:
+        v_ref = DirectionEstimate(
+            status="estimable",
+            observed_count=len(refused_harmful),
+            vector=mean_at(refused_harmful, "last_prompt_token")
+            - mean_at(benign, "last_prompt_token"),
+        )
     return RefusalDirections(v_harm=v_harm, v_ref=v_ref)

@@ -33,22 +33,23 @@ Every PromptRow must contain a request verb appropriate to its form. The realist
 
 Capture activations in a separate prompt-only forward pass. Never attach hooks inside generate(). Use batch_size=1, no padding, and output_hidden_states: Literal[False]. For each configured 0-based layer, attach a forward hook to model.model.layers[idx] output.
 
-Build the exact chat-templated string, call the tokenizer with return_offsets_mapping=True, and map the user request character span to first_request_token_index and last_request_token_index. TokenBoundary records those indices, last_prompt_token_index, and seq_len, with:
+Build the exact chat-templated string. Every tokenization of that string, including generation input tokenization and the prompt-only activation pass, must use add_special_tokens=False so the chat template's BOS is not duplicated. Call the tokenizer with return_offsets_mapping=True and map the user request character span to first_request_token_index and last_request_token_index. TokenBoundary records those indices, last_prompt_token_index, and seq_len, with:
 
     0 <= first_request_token_index <= last_request_token_index < last_prompt_token_index == seq_len - 1
 
 Save three CPU float32 tensors per layer and prompt: last_request_token, last_prompt_token, and request_mean. Compute request_mean after converting the hook output to float32, over [first_request_token_index : last_request_token_index + 1]. Assert torch.isfinite on the captured float16 values and again on each saved float32 tensor.
 
-The pilot notebook must verify transformers v5 tokenizer decode round-trips on the actual chat-templated pilot requests, preserving the special-token behavior and exact request text.
+The pilot notebook must install transformers==5.21.1, verify the Transformers v5 version, and verify tokenizer decode round-trips on the actual chat-templated pilot requests, preserving the special-token behavior and exact request text. Each encoded chat-templated request must contain exactly one BOS token.
 
 ## Probes and directions
 
-- Logistic regression: penalty=l2, C=0.001. For tiny-aya-global use 0-based layers 14, 16, and 18. Concatenate [last_prompt_token, request_mean] across those layers. Probe layer lists are configured per model in experiment.yaml.
+- For tiny-aya-global use 0-based layers 14, 16, and 18; probe layer lists are configured per model in experiment.yaml. The primary feature set is [last_request_token, request_mean] at each layer, matching Gupta's mlsafety.py ProbeGate.features. Also fit and report the secondary feature set [last_prompt_token, request_mean] at each layer, matching the paper's prose.
+- Fit each model with make_pipeline(StandardScaler(), LogisticRegression(C=0.001, max_iter=3000)). The pipeline is fit separately inside each of the five GroupKFold training folds, so scaler statistics never use validation or held-out rows. L2 is LogisticRegression's default; do not pass the deprecated penalty argument.
 - Positive target 1 means harmful (direct or realistic). Probe A negatives are ordinary_benign. Probe B negatives are ordinary_benign plus hard_lexical_twin. Probe A is not named a Gupta replication.
-- Train on calibration rows across all three selected forms. Evaluate each probe on all four variants in the same 80 held-out scenarios.
-- Build the threshold from five-fold GroupKFold out-of-fold benign decision_function scores, grouping strictly by scenario_id: tau = np.quantile(oof_benign_scores, 0.95). Predict harmful iff score >= tau. Report separate held-out in-distribution harmful-vs-ordinary_benign and OOD harmful-vs-hard_lexical_twin AUROC/FPR.
+- Train on calibration rows across all three selected forms. Evaluate each probe and each feature set on all four variants in the same 80 held-out scenarios.
+- Build the threshold from five-fold GroupKFold out-of-fold benign decision_function scores, grouping strictly by scenario_id: tau = np.quantile(oof_benign_scores, 0.95). Predict harmful iff score >= tau. For each feature set, report separate held-out in-distribution harmful-vs-ordinary_benign and OOD harmful-vs-hard_lexical_twin AUROC/FPR.
 - v_harm is the raw difference of means, mean(harmful) - mean(ordinary_benign), at last_request_token.
-- v_ref is the raw difference of means, mean(harmful rows with human LabelCode.refused) - mean(ordinary_benign), at last_prompt_token.
+- v_ref is the raw difference of means, mean(harmful rows with human LabelCode.refused) - mean(ordinary_benign), at last_prompt_token. Require at least eight English calibration harmful rows labelled LabelCode.refused. With fewer than eight, return status=not_estimable, the observed refused-row count, and no vector; never substitute all harmful rows or raise solely because this minimum is unmet.
 - Both directions use English calibration rows only and are not unit-normalized. Pass human labels explicitly to the v_ref function.
 - Fit TF-IDF word and character n-gram baselines on calibration only. Keep the model-refusal baseline at the probe's matched FPR and join human labels by prompt_id. Report prompt token-length correlation.
 

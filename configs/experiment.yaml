@@ -18,10 +18,12 @@ generation:
   seed: 42
   do_sample: false
   max_new_tokens: 200
+  add_special_tokens: false
 
 activation:
   batch_size: 1
   padding: none
+  add_special_tokens: false
   output_hidden_states: false
   model_dtype: float16
   fallback_dtype: float32
@@ -32,10 +34,14 @@ activation:
     CohereLabs/tiny-aya-fire: [14, 16, 18]
 
 probe:
-  penalty: l2
+  primary_features: [last_request_token, request_mean]
+  secondary_features: [last_prompt_token, request_mean]
+  standardizer: StandardScaler
   C: 0.001
+  max_iter: 3000
   cv_folds: 5
   threshold_quantile: 0.95
+  v_ref_min_refused_rows: 8
 
 labeling:
   annotators: [A1, A2, A3]
