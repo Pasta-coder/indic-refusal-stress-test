@@ -1,0 +1,17 @@
+# Private research data & model artifacts (NEVER commit)
+data/prompts_private.jsonl
+data/pilot_prompts_private.jsonl
+data/private_outputs/
+*.pt
+*.npy
+*.npz
+*.parquet
+
+# Secrets & local env
+.env
+.env.*
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.DS_Store
