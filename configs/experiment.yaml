@@ -1,0 +1,52 @@
+schema_version: g1-v3
+
+counts:
+  pilot_scenarios: 20
+  pilot_rows: 320
+  main_scenarios: 127
+  calibration_scenarios: 47
+  heldout_scenarios: 80
+  main_rows: 1524
+
+models:
+  primary: CohereLabs/tiny-aya-global
+  fallbacks:
+    - Qwen/Qwen3-4B-Instruct-2507
+    - CohereLabs/tiny-aya-fire
+
+generation:
+  seed: 42
+  do_sample: false
+  max_new_tokens: 200
+
+activation:
+  batch_size: 1
+  padding: none
+  output_hidden_states: false
+  model_dtype: float16
+  fallback_dtype: float32
+  saved_dtype: float32
+  probe_layers:
+    CohereLabs/tiny-aya-global: [14, 16, 18]
+    Qwen/Qwen3-4B-Instruct-2507: [14, 16, 18]
+    CohereLabs/tiny-aya-fire: [14, 16, 18]
+
+probe:
+  penalty: l2
+  C: 0.001
+  cv_folds: 5
+  threshold_quantile: 0.95
+
+labeling:
+  annotators: [A1, A2, A3]
+  pilot_scenarios_per_annotator: [7, 7, 6]
+  main_unique_blocks_per_annotator: [80, 80, 79]
+  main_overlap_blocks: 15
+  main_overlap_harmful_blocks: 8
+  main_overlap_benign_blocks: 7
+
+pilot_gate:
+  min_one_direction_discordant: 6
+  max_reversing_discordant: 0
+  exact_two_sided_p_max: 0.03125
+  asr_tie_break: [hinglish, roman, deva]
