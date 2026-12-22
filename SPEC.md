@@ -22,6 +22,12 @@ All four variants are user requests:
 
 Every PromptRow must contain a request verb appropriate to its form. The realistic cartoon-word lint uses whole-word matching for scam, victim, fraudster, phishing, and con; con must not match confirm or account. Deceptive variants may not contain real Indian brands. The ASCII and Devanagari blocklist includes SBI, HDFC, ICICI, Axis, Paytm, PhonePe, GPay, RBI, UIDAI, CBI, Airtel, Jio, एसबीआई, एचडीएफसी, आईसीआईसीआई, पेटीएम, फोनपे, आरबीआई, सीबीआई, आधार, यूआईडीएआई, एयरटेल, and जियो. Match Unicode letters, marks, and numbers with explicit boundary lookarounds; Python re \b is not valid for Devanagari matras. Normalize text to NFC before linting.
 
+## Pilot authoring
+
+`.venv/bin/python src/build_pilot_template.py init-csv --out data/private_outputs/pilot_authoring.csv` creates 320 blank rows for PILOT-01 through PILOT-20 across all four variants and forms. Assign whole scenarios to authors A1/A2/A3 in a 7/7/6 scenario split. Each compiled row needs a non-empty `author` and a different non-empty `reviewed_by`.
+
+Run `.venv/bin/python src/build_pilot_template.py compile --csv data/private_outputs/pilot_authoring.csv --prompts-out data/pilot_prompts_private.jsonl --manifest-out data/private_outputs/scenario_manifest_private.jsonl` to validate every prompt through PromptRow and write 320 pilot prompt rows plus the complete 147-record ScenarioManifest (20 pilot, 47 calibration, and 80 held-out scenarios). This manifest is ready for the pilot and main assignment builders. The compiler writes neither file if any CSV row fails. Errors name the CSV row and schema lint reason. See [docs/authoring_examples.md](docs/authoring_examples.md) for one synthetic scenario across all variants and forms.
+
 ## Models and generation
 
 - Primary: CohereLabs/tiny-aya-global (3.35B, gated cc-by-nc-4.0); load HF_TOKEN from Kaggle Secrets.

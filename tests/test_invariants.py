@@ -734,4 +734,4 @@ def test_kaggle_notebook_pins_transformers_and_checks_single_bos() -> None:
     assert "!pip install -q transformers==5.21.1" in source
     assert 'int(transformers.__version__.split(".", maxsplit=1)[0]) == 5' in source
     assert "add_special_tokens=False" in source
-    assert 'encoded["input_ids"].count(tokenizer.bos_token_id) == 1' in source
+    assert "input_ids.count(tokenizer.bos_token_id) != 1" in source
