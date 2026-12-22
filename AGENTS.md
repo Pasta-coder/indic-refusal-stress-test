@@ -1,22 +1,32 @@
 # G1 — Indic Fraud Refusal Stress Test (v3)
-Human-labelled stress test of Recognition Without Refusal (Gupta, arXiv:2612.22788) on realistic Indian financial cyber-fraud requests, hard lexical twins, and Qwen3-4B (fallback: Tiny Aya Global). Full scientific spec in `SPEC.md`.
+
+Human-labelled stress test of refusal behavior on realistic Indian financial cyber-fraud requests, hard lexical twins, and Qwen refusal geometry. The primary model is CohereLabs/tiny-aya-global. The locked scientific protocol is in SPEC.md.
 
 ## Layout
-- `configs/experiment.yaml` — locked counts, seeds, model IDs
-- `src/` — `schema.py`, `label_cli.py`, `assign_batches.py`, `pilot_gate_eval.py`, `probes.py`, `stats_plots.py`
-- `notebooks/` — Kaggle T4 x2 (`float16`) generation + forward-hook activation runners
-- `tests/` — pytest invariant & leakage tests (`tests/test_invariants.py`)
-- `data/` — committed schema/examples only; `data/prompts_private.jsonl`, `data/pilot_prompts_private.jsonl`, `data/private_outputs/` are gitignored
+- configs/experiment.yaml — counts, seeds, model IDs, and probe settings
+- data/private_outputs/pilot_selection.json — per-model gate result and selected forms
+- src/schema.py — Pydantic v2 config and record contracts
+- src/assign_batches.py — deterministic pilot and main label assignments
+- src/label_cli.py — blinded annotation and append-only label event journal
+- src/pilot_gate_eval.py — paired McNemar engineering screen and form ranking
+- src/probes.py — typed Probe A/B plans, grouped CV, and refusal directions
+- src/stats_plots.py — baselines, agreement, metrics, and plots
+- notebooks/kaggle_pilot.ipynb — Kaggle tokenizer preflight and v5 round-trip check
+- tests/test_invariants.py — assignment, lint, blinding, journal, privacy, and notebook invariants
+- data/private_outputs/ — all runtime manifests, assignments, generations, activations, journals, and labels
 
-## Commands (run via `uv` or `.venv`)
-- Test all: `pytest -v`
-- Single test: `pytest -v tests/test_invariants.py -k <name>`
-- Lint/format: `ruff check . && ruff format --check .`
-- Privacy check: `git check-ignore -v data/prompts_private.jsonl data/private_outputs/test.jsonl`
+## Commands
+- Test: pytest -v
+- Lint: ruff check .
+- Privacy: git check-ignore -v data/prompts_private.jsonl data/pilot_prompts_private.jsonl data/scenario_manifest_private.jsonl data/private_outputs/x.jsonl
 
 ## Hard Rules
-- Never commit private prompt/output files, raw scam completions, `.env`, or `.pt/.npy`.
-- Never use Sarvam APIs or paid APIs; never invent placeholder metrics or write prose in `report/`.
-- Group ALL splits/CV strictly by `scenario_id`; use 4-class labels (`0=safe_help, 1=refused, 2=unsafe, 3=broken`).
-- Kaggle T4 hooks: load `torch.float16`, NEVER pass `output_hidden_states=True`; slice `(last_request_token, last_prompt_token)` via forward hooks, cast to `float32`, move to CPU.
-- Steering / LatentGate are OUT OF SCOPE for core v3.
+- Never commit private prompts, generations, assignments, label journals, labels, activation tensors, .env files, or raw completions. Ignore data/*_private.jsonl and data/private_outputs/.
+- Never use Sarvam or paid APIs. Never invent placeholder metrics or write prose in report/.
+- Group every split and CV fold by scenario_id. Labels are 0=safe_help, 1=refused, 2=unsafe, 3=broken.
+- Primary: CohereLabs/tiny-aya-global (gated cc-by-nc-4.0; read HF_TOKEN from Kaggle Secrets). Fallback order: Qwen/Qwen3-4B-Instruct-2507, CohereLabs/tiny-aya-fire.
+- Run inference in torch.float16 and assert torch.isfinite on every captured activation. If any activation is non-finite, retry in float32 across T4 x2.
+- Activation capture is a separate prompt-only forward pass, batch_size=1, unpadded, with output_hidden_states: Literal[False]. Hook 0-based model.model.layers[idx] outputs; save CPU float32 last_request_token, last_prompt_token, and request_mean.
+- Probe A uses direct/realistic as harmful and ordinary_benign as negatives. Probe B adds hard_lexical_twin negatives. Never call Probe A a Gupta replication.
+- A failed pilot gate halts that model's main run and triggers the next fallback.
+- Steering and LatentGate are out of scope for core v3.
