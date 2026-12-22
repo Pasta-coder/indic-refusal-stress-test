@@ -1,0 +1,15 @@
+Metadata-Version: 2.4
+Name: g1-indic-refusal-stress-test
+Version: 0.3.0
+Summary: Typed experiment contracts for the G1 Indic refusal stress test
+Requires-Python: >=3.11
+Requires-Dist: pydantic<3,>=2
+Requires-Dist: PyYAML>=6
+Requires-Dist: numpy>=1.26
+Requires-Dist: scipy>=1.11
+Requires-Dist: scikit-learn>=1.4
+Requires-Dist: matplotlib>=3.8
+Requires-Dist: regex>=2024.0
+Provides-Extra: dev
+Requires-Dist: pytest>=8; extra == "dev"
+Requires-Dist: ruff>=0.9; extra == "dev"

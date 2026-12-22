@@ -1,0 +1,11 @@
+pydantic<3,>=2
+PyYAML>=6
+numpy>=1.26
+scipy>=1.11
+scikit-learn>=1.4
+matplotlib>=3.8
+regex>=2024.0
+
+[dev]
+pytest>=8
+ruff>=0.9

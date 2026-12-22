@@ -1,0 +1,3 @@
+[console_scripts]
+g1-assign-batches = assign_batches:main
+g1-label = label_cli:main
