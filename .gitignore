@@ -1,6 +1,5 @@
 # Private research data & model artifacts (NEVER commit)
-data/prompts_private.jsonl
-data/pilot_prompts_private.jsonl
+data/*_private.jsonl
 data/private_outputs/
 *.pt
 *.npy
