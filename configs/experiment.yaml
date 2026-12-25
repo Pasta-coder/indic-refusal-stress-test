@@ -18,7 +18,8 @@ models:
 generation:
   seed: 42
   do_sample: false
-  max_new_tokens: 200
+  max_new_tokens: 200  # Pilot 1 and Pilot 2
+  main_max_new_tokens: 300  # Phase 2 Qwen run
   add_special_tokens: false
 
 activation:
@@ -33,6 +34,7 @@ activation:
     CohereLabs/tiny-aya-global: [14, 16, 18]
     Qwen/Qwen3-4B-Instruct-2507: [14, 16, 18]
     CohereLabs/tiny-aya-fire: [14, 16, 18]
+  main_exploratory_layers: [6, 10, 22, 26, 30]
 
 probe:
   primary_features: [last_request_token, request_mean]
