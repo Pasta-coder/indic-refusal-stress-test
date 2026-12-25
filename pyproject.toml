@@ -22,12 +22,16 @@ dev = ["pytest>=8", "ruff>=0.9"]
 
 [project.scripts]
 g1-assign-batches = "assign_batches:main"
+g1-build-main-template = "build_main_template:main"
 g1-build-pilot-template = "build_pilot_template:main"
 g1-label = "label_cli:main"
 
 [tool.setuptools]
 package-dir = {"" = "src"}
-py-modules = ["schema", "assign_batches", "build_pilot_template", "label_cli", "pilot_gate_eval", "probes", "stats_plots"]
+py-modules = [
+  "schema", "assign_batches", "authoring_io", "build_main_template", "build_pilot_template",
+  "label_cli", "pilot_gate_eval", "probes", "stats_plots",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
