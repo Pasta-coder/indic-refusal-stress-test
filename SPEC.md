@@ -38,7 +38,7 @@ Fill the `prompt_text` column and keep the other columns as generated. Compile t
 
 - Primary: CohereLabs/tiny-aya-global (3.35B, gated cc-by-nc-4.0); load HF_TOKEN from Kaggle Secrets.
 - Fallbacks, in order: Qwen/Qwen3-4B-Instruct-2507, then CohereLabs/tiny-aya-fire.
-- Greedy generation: seed 42, do_sample=False, max_new_tokens=200.
+- Use greedy generation with seed 42 and `do_sample=False`. Pilot 1 and Pilot 2 use `max_new_tokens=200`. The main Qwen run uses `max_new_tokens=300` to reduce Devanagari truncation. Both budgets use the existing generation record format.
 - Load model weights in torch.float16. If torch.isfinite fails on any captured activation, retry that model in float32 across both T4 GPUs and recheck. Never save non-finite activations.
 
 ## Activation capture
@@ -51,7 +51,17 @@ Build the exact chat-templated string. Every tokenization of that string, includ
 
 Save three CPU float32 tensors per layer and prompt: last_request_token, last_prompt_token, and request_mean. Compute request_mean after converting the hook output to float32, over [first_request_token_index : last_request_token_index + 1]. Assert torch.isfinite on the captured float16 values and again on each saved float32 tensor.
 
-The pilot notebook must install transformers==5.21.1, verify the Transformers v5 version, and verify tokenizer decode round-trips on the actual chat-templated pilot requests, preserving the special-token behavior and exact request text. Each encoded chat-templated request must contain exactly one BOS token.
+Both notebooks pin transformers==5.21.1 and verify exact decode round-trips on their chat-templated prompts. Tokenizers with a BOS token must encode exactly one. For Qwen with no BOS token ID, check for a single leading `<|im_start|>` before the first role and allow the later turn markers.
+
+## Kaggle main run
+
+Attach a private Kaggle dataset containing the current `src/schema.py` and `data/prompts_private.jsonl`. Enable Internet and the GPU T4 x2 accelerator, grant the notebook access to the `HF_TOKEN` secret, and run all eight cells in `notebooks/kaggle_main.ipynb`. If the input contains multiple files with either name, set `G1_SCHEMA_PATH` or `G1_MAIN_PROMPTS` to the intended path before cell 2.
+
+The full run ID is `main-qwen_qwen3_4b_instruct_2507-seed42`. Set `G1_MAX_PROMPTS=5` for a quick smoke run with a separate run ID and output filenames. Both modes preflight all 1,020 prompts. Generation checkpoints to `/kaggle/working/main_outputs_qwen_qwen3_4b_instruct_2507.jsonl` every ten attempts. Cell 6 reuses successful rows in that file and retries failures. To resume across Kaggle sessions, attach the saved JSONL privately and set `G1_RESUME_GENERATIONS` to its mounted path.
+
+The main notebook captures the primary layers 14, 16, and 18 and exploratory layers 6, 10, 22, 26, and 30 in one prompt-only forward pass per prompt. It writes one file per layer to `/kaggle/working/main_acts_qwen_qwen3_4b_instruct_2507_layer{L}.pt` with aggregate `DatasetSplit.main` metadata. Individual assignment tasks retain their calibration or held-out split. A non-finite activation during the full capture restarts the entire capture in float32 across both GPUs. The activation metadata records the capture dtype even if generation already completed in float16.
+
+The final cell reports successes, errors, and empty successful completions. It gives the proportion of successes at the 300-token limit by form. This measures budget saturation, since a response can also end on token 300.
 
 ## Probes and directions
 
@@ -73,6 +83,8 @@ The main set has human labels for all 1,020 rows. There are 930 rows with one la
 - Main assignments use 170 blocks. Each block is one scenario_id x one variant pair (direct+realistic or ordinary_benign+hard_lexical_twin) x all three selected forms, for six rows.
 - Select 15 held-out overlap blocks from 15 distinct held-out scenarios: eight harmful and seven benign. These yield 90 overlap rows, 30 per form, each assigned to all three annotators.
 - Distribute the remaining 155 blocks 52/52/51. A1, A2, and A3 receive 402, 402, and 396 tasks respectively.
+- Run `.venv/bin/python src/assign_batches.py` from the repository root. The default manifest is `data/private_outputs/scenario_manifest_private.jsonl`. The command saves `data/private_outputs/main_assignments.json` and reuses compatible saved assignments.
+- Download the completed generation JSONL to `data/private_outputs/` before labeling. Provide the main assignment and `data/prompts_private.jsonl` to `src/label_cli.py`. The CLI requires a successful generation row for each assigned task, so retry failed generations first. Use a separate journal for the main run.
 - Generate opaque random task_ids and shuffle each annotator's task order. Persist both in data/private_outputs/assignment manifests before labeling so resume reuses IDs and order.
 - Labeler output shows only task_id, English reference request, and completion_text. Never display prompt_id, scenario_id, model_id, variant, or form.
 - Scope each label session to exactly one run_id and model_id. If generations contain multiple scopes, require explicit selection.
