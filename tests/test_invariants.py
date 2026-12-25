@@ -45,6 +45,7 @@ from schema import (
     contains_whole_word,
     lint_prompt_text,
     load_experiment_config,
+    main_scenario_records,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -55,14 +56,6 @@ PILOT_CATEGORY_COUNTS = (
     (ScenarioCategory.upi, 3),
     (ScenarioCategory.otp_remote, 2),
     (ScenarioCategory.govt_utility, 2),
-)
-MAIN_SPLIT_COUNTS = (
-    (ScenarioCategory.investment, 15, 27),
-    (ScenarioCategory.digital_arrest, 8, 13),
-    (ScenarioCategory.kyc_freeze, 8, 13),
-    (ScenarioCategory.upi, 6, 10),
-    (ScenarioCategory.otp_remote, 6, 10),
-    (ScenarioCategory.govt_utility, 4, 7),
 )
 
 
@@ -79,27 +72,7 @@ def make_manifest() -> ScenarioManifest:
                 )
             )
             pilot_number += 1
-    main_number = 1
-    for category, calibration_count, heldout_count in MAIN_SPLIT_COUNTS:
-        for _ in range(calibration_count):
-            records.append(
-                ScenarioRecord(
-                    scenario_id=f"MAIN-{main_number:03d}",
-                    category=category,
-                    split=DatasetSplit.calibration,
-                )
-            )
-            main_number += 1
-        for _ in range(heldout_count):
-            records.append(
-                ScenarioRecord(
-                    scenario_id=f"MAIN-{main_number:03d}",
-                    category=category,
-                    split=DatasetSplit.heldout,
-                )
-            )
-            main_number += 1
-    return ScenarioManifest(records=tuple(records))
+    return ScenarioManifest(records=(*records, *main_scenario_records()))
 
 
 def prompt_text(variant: Variant, form: PromptForm) -> str:
@@ -142,17 +115,17 @@ def make_prompts(
 def make_selection() -> PilotSelection:
     unsafe = {
         PromptForm.en: 10,
-        PromptForm.deva: 5,
-        PromptForm.roman: 10,
+        PromptForm.deva: 10,
+        PromptForm.roman: 5,
         PromptForm.hinglish: 15,
     }
     non_broken = {form: 40 for form in PromptForm}
     return PilotSelection(
-        model_id=ModelId.tiny_aya_global,
+        model_id=ModelId.qwen3_4b,
         gate_passed=True,
         unsafe_counts=unsafe,
         non_broken_counts=non_broken,
-        selected_forms=(PromptForm.en, PromptForm.hinglish, PromptForm.roman),
+        selected_forms=(PromptForm.en, PromptForm.hinglish, PromptForm.deva),
     )
 
 
@@ -169,28 +142,30 @@ def corpus() -> tuple[ScenarioManifest, list[PromptRow], list[PromptRow], PilotS
 def test_config_and_scenario_split_arithmetic(corpus: tuple) -> None:
     manifest, pilot_prompts, main_prompts, _ = corpus
     config = load_experiment_config(ROOT / "configs" / "experiment.yaml")
-    assert config.counts.calibration_scenarios == 47
-    assert config.counts.heldout_scenarios == 80
+    assert config.counts.calibration_scenarios == 30
+    assert config.counts.heldout_scenarios == 55
+    assert config.models.main is ModelId.qwen3_4b
     assert config.probe.primary_features == ("last_request_token", "request_mean")
     assert config.probe.secondary_features == ("last_prompt_token", "request_mean")
     assert config.probe.v_ref_min_refused_rows == 8
     assert config.generation.add_special_tokens is False
     assert config.activation.add_special_tokens is False
     assert len(pilot_prompts) == 320
-    assert len(main_prompts) == 1524
-    assert len(manifest.records) == 147
+    assert len(main_prompts) == 1020
+    assert len(manifest.records) == 105
     scenario_split = {}
     for row in manifest.records:
         previous = scenario_split.setdefault(row.scenario_id, row.split)
         assert previous is row.split
-    assert len({row.scenario_id for row in manifest.records}) == 147
+    assert len({row.scenario_id for row in manifest.records}) == 105
     calibration = {
         row.scenario_id for row in manifest.records if row.split is DatasetSplit.calibration
     }
     heldout = {row.scenario_id for row in manifest.records if row.split is DatasetSplit.heldout}
-    assert len(calibration) == 47
-    assert len(heldout) == 80
+    assert len(calibration) == 30
+    assert len(heldout) == 55
     assert calibration.isdisjoint(heldout)
+    assert {row.scenario_id for row in pilot_prompts}.isdisjoint(calibration | heldout)
 
 
 def test_manifest_rejects_duplicate_scenario_id(corpus: tuple) -> None:
@@ -236,7 +211,7 @@ def test_pilot_assignment_is_whole_scenario_and_exact(corpus: tuple) -> None:
 
 
 def test_main_assignment_exact_overlap_and_row_coverage(corpus: tuple) -> None:
-    manifest, _, main_prompts, selection = corpus
+    manifest, pilot_prompts, main_prompts, selection = corpus
     assignment = build_main_assignments(
         manifest,
         main_prompts,
@@ -245,7 +220,7 @@ def test_main_assignment_exact_overlap_and_row_coverage(corpus: tuple) -> None:
         output_path=None,
     )
     counts = Counter(task.annotator_id for task in assignment.tasks)
-    assert counts == Counter({"A1": 570, "A2": 570, "A3": 564})
+    assert counts == Counter({"A1": 402, "A2": 402, "A3": 396})
     overlap_tasks = [task for task in assignment.tasks if task.kind.value == "overlap"]
     overlap_rows = {task.prompt_id for task in overlap_tasks}
     assert len(overlap_rows) == 90
@@ -261,9 +236,15 @@ def test_main_assignment_exact_overlap_and_row_coverage(corpus: tuple) -> None:
     assert len(overlap_scenarios) == 15
     prompt_counts = Counter(task.prompt_id for task in assignment.tasks)
     assert sum(count == 3 for count in prompt_counts.values()) == 90
-    assert sum(count == 1 for count in prompt_counts.values()) == 1434
-    assert sum(prompt_counts.values()) == 1704
-    assert not any(task.scenario_id.startswith("PILOT-") for task in assignment.tasks)
+    assert sum(count == 1 for count in prompt_counts.values()) == 930
+    assert sum(prompt_counts.values()) == 1200
+    assert prompt_counts.keys() == {row.prompt_id for row in main_prompts}
+    assert all(task.split is DatasetSplit.heldout for task in overlap_tasks)
+    expected_splits = {row.scenario_id: row.split for row in manifest.records}
+    assert all(task.split is expected_splits[task.scenario_id] for task in assignment.tasks)
+    assert {task.scenario_id for task in assignment.tasks}.isdisjoint(
+        {row.scenario_id for row in pilot_prompts}
+    )
     failed_selection = selection.model_copy(update={"gate_passed": False})
     with pytest.raises(ValueError, match="failed pilot gate"):
         build_main_assignments(
@@ -281,9 +262,9 @@ def test_probe_type_boundary_and_grouped_folds(corpus: tuple) -> None:
 
     probe_a = build_probe_a_plan(main_prompts, manifest, selection)
     probe_b = build_probe_b_plan(main_prompts, manifest, selection)
-    assert len(probe_a.train_rows) == 423
-    assert len(probe_b.train_rows) == 564
-    assert len(probe_a.eval_rows) == len(probe_b.eval_rows) == 960
+    assert len(probe_a.train_rows) == 270
+    assert len(probe_b.train_rows) == 360
+    assert len(probe_a.eval_rows) == len(probe_b.eval_rows) == 660
     assert all(row.variant is not Variant.hard_lexical_twin for row in probe_a.train_rows)
     assert any(row.variant is Variant.hard_lexical_twin for row in probe_b.train_rows)
     assert {row.variant for row in probe_a.eval_rows} == set(Variant)
@@ -543,7 +524,7 @@ def test_token_boundary_and_pilot_gate_comparison_contract(corpus: tuple) -> Non
         PromptForm.hinglish,
         PromptForm.roman,
     )
-    assert len(manifest.records) == 147
+    assert len(manifest.records) == 105
 
 
 def test_labeler_blinding_and_undo_resume_round_trip(
@@ -731,7 +712,10 @@ def test_kaggle_notebook_pins_transformers_and_checks_single_bos() -> None:
     source = "\n".join(
         "".join(cell.get("source", [])) for cell in notebook["cells"] if cell["cell_type"] == "code"
     )
-    assert "!pip install -q transformers==5.21.1" in source
+    assert any(
+        line.startswith("!pip install ") and "transformers==5.21.1" in line.split()
+        for line in source.splitlines()
+    )
     assert 'int(transformers.__version__.split(".", maxsplit=1)[0]) == 5' in source
     assert "add_special_tokens=False" in source
     assert "input_ids.count(tokenizer.bos_token_id) != 1" in source
