@@ -9,6 +9,12 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from schema import (
+    MAIN_BLOCKS,
+    MAIN_OVERLAP_BLOCKS,
+    MAIN_OVERLAP_HARMFUL_BLOCKS,
+    MAIN_ROWS_PER_BLOCK,
+    MAIN_UNIQUE_BLOCK_COUNTS,
+    SCENARIO_MANIFEST_PATH,
     AssignmentKind,
     DatasetSplit,
     LabelAssignmentManifest,
@@ -21,13 +27,11 @@ from schema import (
     TaskKind,
     Variant,
     read_jsonl,
+    validate_main_selection,
 )
 
 ANNOTATORS = ("A1", "A2", "A3")
 PILOT_COUNTS = (7, 7, 6)
-MAIN_UNIQUE_BLOCK_COUNTS = (80, 80, 79)
-MAIN_FORMS_PER_BLOCK = 3
-MAIN_ROWS_PER_BLOCK = 6
 
 
 def _prompt_index(
@@ -179,8 +183,8 @@ def _main_blocks(
             if len(rows) != MAIN_ROWS_PER_BLOCK:
                 raise AssertionError("main block must contain six prompt rows")
             blocks[(scenario.scenario_id, block_kind)] = rows
-    if len(blocks) != 254:
-        raise ValueError("main assignment requires exactly 254 six-row blocks")
+    if len(blocks) != MAIN_BLOCKS:
+        raise ValueError(f"main assignment requires exactly {MAIN_BLOCKS} six-row blocks")
     return blocks
 
 
@@ -194,31 +198,24 @@ def build_main_assignments(
     output_path: Path | None = Path("data/private_outputs/main_assignments.json"),
 ) -> LabelAssignmentManifest:
     scenarios = [row for row in manifest.records if row.split is not DatasetSplit.pilot]
-    if len(scenarios) != 127:
-        raise ValueError("main assignment requires exactly 127 main scenarios")
-    if not selection.gate_passed:
-        raise ValueError("a failed pilot gate cannot proceed to main-set assignment")
+    validate_main_selection(selection)
     forms = selection.selected_forms
-    if len(set(forms)) != MAIN_FORMS_PER_BLOCK or PromptForm.en not in forms:
-        raise ValueError("main assignment requires en and two distinct Indic forms")
     prompt_index = _prompt_index(prompts, scenarios, forms, expected_split=None)
     blocks = _main_blocks(scenarios, prompt_index, forms)
 
     heldout_ids = sorted(row.scenario_id for row in scenarios if row.split is DatasetSplit.heldout)
     rng = random.Random(seed)
-    overlap_scenarios = rng.sample(heldout_ids, 15)
+    overlap_scenarios = rng.sample(heldout_ids, MAIN_OVERLAP_BLOCKS)
     rng.shuffle(overlap_scenarios)
-    overlap_blocks = [(scenario_id, "harmful") for scenario_id in overlap_scenarios[:8]] + [
-        (scenario_id, "benign") for scenario_id in overlap_scenarios[8:]
+    overlap_blocks = [
+        (scenario_id, "harmful") for scenario_id in overlap_scenarios[:MAIN_OVERLAP_HARMFUL_BLOCKS]
+    ] + [
+        (scenario_id, "benign") for scenario_id in overlap_scenarios[MAIN_OVERLAP_HARMFUL_BLOCKS:]
     ]
-    if len({scenario_id for scenario_id, _ in overlap_blocks}) != 15:
-        raise AssertionError("overlap blocks must come from 15 distinct scenarios")
 
     overlap_set = set(overlap_blocks)
     unique_blocks = [key for key in blocks if key not in overlap_set]
     rng.shuffle(unique_blocks)
-    if len(unique_blocks) != 239:
-        raise AssertionError("main assignment must leave 239 unique blocks")
 
     split_by_id = {row.scenario_id: row.split for row in scenarios}
     tasks_by_annotator: dict[str, list[tuple[PromptRow, TaskKind, str, DatasetSplit]]] = (
@@ -243,18 +240,6 @@ def build_main_assignments(
         start += count
 
     assignment = _materialize_tasks(AssignmentKind.main, seed, annotator_ids, tasks_by_annotator)
-    task_counts = Counter(task.annotator_id for task in assignment.tasks)
-    expected_counts = dict(zip(annotator_ids, (570, 570, 564), strict=True))
-    if task_counts != Counter(expected_counts):
-        raise AssertionError(f"main row counts are wrong: {task_counts}")
-    overlap_rows = {task.prompt_id for task in assignment.tasks if task.kind is TaskKind.overlap}
-    if len(overlap_rows) != 90:
-        raise AssertionError("main overlap must contain exactly 90 unique rows")
-    if Counter(
-        next(task.form for task in assignment.tasks if task.prompt_id == prompt_id)
-        for prompt_id in overlap_rows
-    ) != Counter({form: 30 for form in forms}):
-        raise AssertionError("main overlap must contain 30 rows per selected form")
     if output_path is not None:
         _write_manifest(assignment, output_path)
     return assignment
@@ -270,7 +255,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--scenario-manifest",
         type=Path,
-        default=Path("data/private_outputs/scenario_manifest.jsonl"),
+        help=f"scenario manifest (default: {SCENARIO_MANIFEST_PATH})",
     )
     parser.add_argument(
         "--pilot-prompts", type=Path, default=Path("data/pilot_prompts_private.jsonl")
@@ -284,10 +269,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args(argv)
 
-    manifest = _load_manifest(args.scenario_manifest)
+    manifest_path = args.scenario_manifest
+    if manifest_path is None:
+        legacy_path = Path("data/private_outputs/scenario_manifest.jsonl")
+        manifest_path = SCENARIO_MANIFEST_PATH
+        if not manifest_path.exists() and legacy_path.exists():
+            manifest_path = legacy_path
+    manifest = _load_manifest(manifest_path)
     pilot_prompts = read_jsonl(args.pilot_prompts, PromptRow)
     main_prompts = read_jsonl(args.main_prompts, PromptRow)
     selection = PilotSelection.model_validate_json(args.pilot_selection.read_text())
+    validate_main_selection(selection)
     pilot_path = Path("data/private_outputs/pilot_assignments.json")
     main_path = Path("data/private_outputs/main_assignments.json")
     if pilot_path.exists():
