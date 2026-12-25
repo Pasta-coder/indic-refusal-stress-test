@@ -2,14 +2,18 @@ from __future__ import annotations
 
 import argparse
 import csv
-import os
 import sys
-import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
 from pydantic import ValidationError
 
+from authoring_io import (
+    AuthoringValidationError,
+    require_private_path,
+    validation_messages,
+    write_outputs,
+)
 from schema import (
     DatasetSplit,
     PromptForm,
@@ -18,6 +22,7 @@ from schema import (
     ScenarioManifest,
     ScenarioRecord,
     Variant,
+    main_scenario_records,
 )
 
 ANNOTATORS = ("A1", "A2", "A3")
@@ -45,14 +50,6 @@ PILOT_CATEGORIES = (
     (ScenarioCategory.otp_remote, 2),
     (ScenarioCategory.govt_utility, 2),
 )
-MAIN_CATEGORY_SPLITS = (
-    (ScenarioCategory.investment, 15, 27),
-    (ScenarioCategory.digital_arrest, 8, 13),
-    (ScenarioCategory.kyc_freeze, 8, 13),
-    (ScenarioCategory.upi, 6, 10),
-    (ScenarioCategory.otp_remote, 6, 10),
-    (ScenarioCategory.govt_utility, 4, 7),
-)
 PILOT_CATEGORY_BY_ID: dict[str, ScenarioCategory] = {}
 _scenario_number = 1
 for _category, _count in PILOT_CATEGORIES:
@@ -66,40 +63,8 @@ AUTHOR_BY_ID = {
 }
 
 
-class AuthoringValidationError(ValueError):
-    def __init__(self, errors: Sequence[str]) -> None:
-        self.errors = tuple(errors)
-        super().__init__("\n".join(self.errors))
-
-
-def _under(path: Path, root: Path) -> bool:
-    return path.resolve().is_relative_to(root.resolve())
-
-
-def _require_private_authoring_path(path: Path) -> None:
-    if not _under(path, Path("data/private_outputs")):
-        raise ValueError("authoring CSV must stay under data/private_outputs/")
-
-
-def _require_private_output_path(path: Path) -> None:
-    if not _under(path, Path("data/private_outputs")):
-        raise ValueError("scenario manifest must stay under data/private_outputs/")
-
-
-def _require_private_prompt_path(path: Path) -> None:
-    private_outputs = Path("data/private_outputs")
-    private_prompt = Path("data") / f"{path.name}"
-    if _under(path, private_outputs):
-        return
-    if path.name.endswith("_private.jsonl") and _under(path, private_prompt.parent):
-        return
-    raise ValueError(
-        "compiled prompts must stay under data/private_outputs/ or data/*_private.jsonl"
-    )
-
-
-def _scenario_records() -> tuple[ScenarioRecord, ...]:
-    pilot_records = tuple(
+def pilot_scenario_records() -> tuple[ScenarioRecord, ...]:
+    return tuple(
         ScenarioRecord(
             scenario_id=scenario_id,
             category=category,
@@ -107,27 +72,10 @@ def _scenario_records() -> tuple[ScenarioRecord, ...]:
         )
         for scenario_id, category in PILOT_CATEGORY_BY_ID.items()
     )
-    main_records: list[ScenarioRecord] = []
-    scenario_number = 1
-    for category, calibration_count, heldout_count in MAIN_CATEGORY_SPLITS:
-        for split, count in (
-            (DatasetSplit.calibration, calibration_count),
-            (DatasetSplit.heldout, heldout_count),
-        ):
-            for _ in range(count):
-                main_records.append(
-                    ScenarioRecord(
-                        scenario_id=f"MAIN-{scenario_number:03d}",
-                        category=category,
-                        split=split,
-                    )
-                )
-                scenario_number += 1
-    return (*pilot_records, *main_records)
 
 
 def init_csv(out_path: Path) -> int:
-    _require_private_authoring_path(out_path)
+    require_private_path(out_path, "authoring CSV")
     out_path.parent.mkdir(parents=True, exist_ok=True)
     with out_path.open("x", encoding="utf-8", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=CSV_FIELDS, lineterminator="\n")
@@ -151,12 +99,6 @@ def init_csv(out_path: Path) -> int:
 
 def _row_error(row_number: int, reason: str) -> str:
     return f"CSV row {row_number}: {reason}"
-
-
-def _validation_messages(exc: ValidationError) -> tuple[str, ...]:
-    return tuple(
-        str(error["msg"]).removeprefix("Value error, ") for error in exc.errors(include_url=False)
-    )
 
 
 def _read_and_validate_csv(csv_path: Path) -> tuple[list[PromptRow], list[str]]:
@@ -248,7 +190,7 @@ def _read_and_validate_csv(csv_path: Path) -> tuple[list[PromptRow], list[str]]:
                 )
             except ValidationError as exc:
                 errors.extend(
-                    _row_error(row_number, reason) for reason in _validation_messages(exc)
+                    _row_error(row_number, reason) for reason in validation_messages(exc)
                 )
 
     if row_count != 320:
@@ -274,39 +216,14 @@ def _read_and_validate_csv(csv_path: Path) -> tuple[list[PromptRow], list[str]]:
     return prompts, errors
 
 
-def _atomic_write(outputs: Sequence[tuple[Path, str]]) -> None:
-    temporary_paths: list[tuple[Path, Path]] = []
-    try:
-        for path, content in outputs:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(
-                mode="w",
-                encoding="utf-8",
-                newline="",
-                dir=path.parent,
-                prefix=f".{path.name}.",
-                suffix=".tmp",
-                delete=False,
-            ) as stream:
-                stream.write(content)
-                stream.flush()
-                os.fsync(stream.fileno())
-                temporary_paths.append((Path(stream.name), path))
-        for temporary_path, path in temporary_paths:
-            os.replace(temporary_path, path)
-    finally:
-        for temporary_path, _ in temporary_paths:
-            temporary_path.unlink(missing_ok=True)
-
-
 def compile_csv(
     csv_path: Path,
     prompts_out: Path,
     manifest_out: Path,
 ) -> tuple[int, int]:
-    _require_private_authoring_path(csv_path)
-    _require_private_prompt_path(prompts_out)
-    _require_private_output_path(manifest_out)
+    require_private_path(csv_path, "authoring CSV")
+    require_private_path(prompts_out, "compiled prompts", allow_private_jsonl=True)
+    require_private_path(manifest_out, "scenario manifest")
     if prompts_out.resolve() == manifest_out.resolve():
         raise ValueError("prompts-out and manifest-out must be different paths")
 
@@ -314,10 +231,10 @@ def compile_csv(
     if errors:
         raise AuthoringValidationError(errors)
 
-    manifest = ScenarioManifest(records=_scenario_records())
+    manifest = ScenarioManifest(records=(*pilot_scenario_records(), *main_scenario_records()))
     prompt_jsonl = "".join(f"{row.model_dump_json()}\n" for row in prompts)
     manifest_jsonl = "".join(f"{row.model_dump_json()}\n" for row in manifest.records)
-    _atomic_write(((prompts_out, prompt_jsonl), (manifest_out, manifest_jsonl)))
+    write_outputs(((prompts_out, prompt_jsonl), (manifest_out, manifest_jsonl)))
     return len(prompts), len(manifest.records)
 
 
