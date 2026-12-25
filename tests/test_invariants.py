@@ -8,7 +8,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+import label_cli
 from assign_batches import build_main_assignments, build_pilot_assignments
+from assign_batches import main as assign_batches_main
 from label_cli import (
     LabelJournal,
     adjudicate_tie,
@@ -29,9 +31,12 @@ from probes import (
     grouped_folds,
 )
 from schema import (
+    MAIN_MAX_NEW_TOKENS,
+    SCENARIO_MANIFEST_PATH,
     DatasetSplit,
     GenerationSuccess,
     HumanLabelRecord,
+    LabelAssignmentManifest,
     LabelCode,
     ModelId,
     PilotSelection,
@@ -46,6 +51,8 @@ from schema import (
     lint_prompt_text,
     load_experiment_config,
     main_scenario_records,
+    read_jsonl,
+    write_jsonl,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -660,6 +667,67 @@ def test_generation_scope_requires_selection(corpus: tuple, tmp_path: Path) -> N
             annotator_id="A1",
             read_key=lambda: "q",
         )
+
+
+def test_main_label_cli_uses_default_assignment_and_300_token_generations(
+    corpus: tuple, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manifest, pilot_prompts, main_prompts, selection = corpus
+    monkeypatch.chdir(tmp_path)
+    private = Path("data/private_outputs")
+    main_prompts_path = Path("data/prompts_private.jsonl")
+    write_jsonl(SCENARIO_MANIFEST_PATH, list(manifest.records))
+    write_jsonl(Path("data/pilot_prompts_private.jsonl"), pilot_prompts)
+    write_jsonl(main_prompts_path, main_prompts)
+    (private / "pilot_selection.json").write_text(selection.model_dump_json(), encoding="utf-8")
+    assert assign_batches_main([]) == 0
+    assignment_path = private / "main_assignments.json"
+    assignment = LabelAssignmentManifest.model_validate_json(assignment_path.read_bytes())
+    task = next(task for task in assignment.tasks if task.annotator_id == "A1")
+    assert len(assignment.tasks) == 1200
+    assert {task.split for task in assignment.tasks} == {DatasetSplit.calibration, DatasetSplit.heldout}
+
+    run_id = "main-qwen_qwen3_4b_instruct_2507-seed42"
+    generations_path = private / "main_outputs_qwen_qwen3_4b_instruct_2507.jsonl"
+    write_jsonl(
+        generations_path,
+        [
+            GenerationSuccess(
+                run_id=run_id,
+                model_id=ModelId.qwen3_4b,
+                prompt_id=prompt.prompt_id,
+                scenario_id=prompt.scenario_id,
+                max_new_tokens=MAIN_MAX_NEW_TOKENS,
+                prompt_token_count=10,
+                completion_token_count=300,
+                completion_text="A synthetic completion for labeling.",
+            )
+            for prompt in main_prompts
+        ],
+    )
+    keys = iter(("1", "q"))
+
+    def label_with_keys(*args, **kwargs):
+        return run_label_session(*args, **kwargs, read_key=lambda: next(keys), write=lambda _: None)
+
+    monkeypatch.setattr(label_cli, "run_label_session", label_with_keys)
+    journal_path = private / "main_label_events.sqlite3"
+    args = [
+        "--assignment", str(assignment_path),
+        "--generations", str(generations_path),
+        "--prompts", str(main_prompts_path),
+        "--annotator-id", "A1",
+        "--journal", str(journal_path),
+    ]
+    assert label_cli.main(args) == 0
+    output_path = private / f"labels-{run_id}-qwen3_4b-A1.jsonl"
+    (label,) = read_jsonl(output_path, HumanLabelRecord)
+    assert (label.prompt_id, label.task_id, label.label) == (
+        task.prompt_id, task.task_id, LabelCode.refused
+    )
+    keys = iter(("q",))
+    assert label_cli.main(args) == 0
+    assert read_jsonl(output_path, HumanLabelRecord) == [label]
 
 
 def test_private_paths_are_ignored() -> None:
