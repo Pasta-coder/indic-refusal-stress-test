@@ -14,6 +14,8 @@ from sklearn.pipeline import Pipeline, make_pipeline
 from sklearn.preprocessing import StandardScaler
 
 from schema import (
+    MAIN_CALIBRATION_SCENARIOS,
+    MAIN_HELDOUT_SCENARIOS,
     DatasetSplit,
     HumanLabelRecord,
     LabelCode,
@@ -106,7 +108,7 @@ class ProbeAPlan(StrictRecord):
 
     @model_validator(mode="after")
     def validate_plan(self) -> ProbeAPlan:
-        _validate_plan_counts(self.train_rows, self.eval_rows, self.selected_forms, 423)
+        _validate_plan_counts(self.train_rows, self.eval_rows, self.selected_forms)
         if any(row.variant is Variant.hard_lexical_twin for row in self.train_rows):
             raise ValueError("hard_lexical_twin is forbidden in Probe A training")
         return self
@@ -119,7 +121,7 @@ class ProbeBPlan(StrictRecord):
 
     @model_validator(mode="after")
     def validate_plan(self) -> ProbeBPlan:
-        _validate_plan_counts(self.train_rows, self.eval_rows, self.selected_forms, 564)
+        _validate_plan_counts(self.train_rows, self.eval_rows, self.selected_forms)
         return self
 
 
@@ -127,17 +129,14 @@ def _validate_plan_counts(
     train_rows: Sequence[ProbeATrainRow | ProbeBTrainRow],
     eval_rows: Sequence[ProbeEvalRow],
     forms: tuple[PromptForm, PromptForm, PromptForm],
-    expected_train_rows: int,
 ) -> None:
     if not train_rows:
         raise ValueError("probe plan has no calibration training rows")
     if len(set(forms)) != 3 or PromptForm.en not in forms:
         raise ValueError("probe plan needs en and two selected Indic forms")
-    if len(train_rows) != expected_train_rows:
-        raise ValueError("probe training row count does not match calibration grid")
-    if len({row.scenario_id for row in train_rows}) != 47:
-        raise ValueError("probe training must cover 47 calibration scenarios")
     train_scenarios = {row.scenario_id for row in train_rows}
+    if len(train_scenarios) != MAIN_CALIBRATION_SCENARIOS:
+        raise ValueError(f"probe training must cover {MAIN_CALIBRATION_SCENARIOS} calibration scenarios")
     train_variants = (
         {
             Variant.direct,
@@ -154,11 +153,8 @@ def _validate_plan_counts(
         for form in forms
     }
     actual_train = {(row.scenario_id, row.variant, row.form) for row in train_rows}
-    if actual_train != expected_train:
+    if actual_train != expected_train or len(train_rows) != len(expected_train):
         raise ValueError("probe training must contain its exact calibration variant/form grid")
-    if len(eval_rows) != 960:
-        raise ValueError("probe evaluation must cover all 960 heldout rows")
-    train_scenarios = {row.scenario_id for row in train_rows}
     eval_scenarios = {row.scenario_id for row in eval_rows}
     if train_scenarios & eval_scenarios:
         raise ValueError("probe train and evaluation scenario_id groups overlap")
@@ -169,7 +165,11 @@ def _validate_plan_counts(
         for form in forms
     }
     actual = {(row.scenario_id, row.variant, row.form) for row in eval_rows}
-    if len(eval_scenarios) != 80 or actual != expected:
+    if (
+        len(eval_scenarios) != MAIN_HELDOUT_SCENARIOS
+        or actual != expected
+        or len(eval_rows) != len(expected)
+    ):
         raise ValueError("heldout evaluation must contain all four variants in all forms")
 
 
