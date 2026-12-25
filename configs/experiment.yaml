@@ -3,13 +3,14 @@ schema_version: g1-v3
 counts:
   pilot_scenarios: 20
   pilot_rows: 320
-  main_scenarios: 127
-  calibration_scenarios: 47
-  heldout_scenarios: 80
-  main_rows: 1524
+  main_scenarios: 85
+  calibration_scenarios: 30
+  heldout_scenarios: 55
+  main_rows: 1020
 
 models:
   primary: CohereLabs/tiny-aya-global
+  main: Qwen/Qwen3-4B-Instruct-2507
   fallbacks:
     - Qwen/Qwen3-4B-Instruct-2507
     - CohereLabs/tiny-aya-fire
@@ -46,7 +47,7 @@ probe:
 labeling:
   annotators: [A1, A2, A3]
   pilot_scenarios_per_annotator: [7, 7, 6]
-  main_unique_blocks_per_annotator: [80, 80, 79]
+  main_unique_blocks_per_annotator: [52, 52, 51]
   main_overlap_blocks: 15
   main_overlap_harmful_blocks: 8
   main_overlap_benign_blocks: 7
