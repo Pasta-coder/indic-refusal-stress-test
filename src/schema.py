@@ -54,6 +54,30 @@ class ModelId(StrEnum):
     tiny_aya_fire = "CohereLabs/tiny-aya-fire"
 
 
+MAIN_MODEL = ModelId.qwen3_4b
+MAIN_FORMS = (PromptForm.en, PromptForm.hinglish, PromptForm.deva)
+MAIN_CATEGORY_SPLITS = {
+    category: (5, 10 if category is ScenarioCategory.investment else 9)
+    for category in ScenarioCategory
+}
+MAIN_CALIBRATION_SCENARIOS = 30
+MAIN_HELDOUT_SCENARIOS = 55
+MAIN_SCENARIOS = MAIN_CALIBRATION_SCENARIOS + MAIN_HELDOUT_SCENARIOS
+MAIN_SCENARIO_IDS = tuple(f"MAIN-{number:02d}" for number in range(1, MAIN_SCENARIOS + 1))
+MAIN_ROWS = MAIN_SCENARIOS * len(Variant) * len(MAIN_FORMS)
+MAIN_ROWS_PER_BLOCK = 2 * len(MAIN_FORMS)
+MAIN_BLOCKS = MAIN_ROWS // MAIN_ROWS_PER_BLOCK
+MAIN_OVERLAP_HARMFUL_BLOCKS = 8
+MAIN_OVERLAP_BENIGN_BLOCKS = 7
+MAIN_OVERLAP_BLOCKS = MAIN_OVERLAP_HARMFUL_BLOCKS + MAIN_OVERLAP_BENIGN_BLOCKS
+MAIN_OVERLAP_ROWS = MAIN_OVERLAP_BLOCKS * MAIN_ROWS_PER_BLOCK
+MAIN_UNIQUE_BLOCK_COUNTS = (52, 52, 51)
+MAIN_TASK_COUNTS = tuple(
+    MAIN_OVERLAP_ROWS + count * MAIN_ROWS_PER_BLOCK for count in MAIN_UNIQUE_BLOCK_COUNTS
+)
+SCENARIO_MANIFEST_PATH = Path("data/private_outputs/scenario_manifest_private.jsonl")
+
+
 class AssignmentKind(StrEnum):
     pilot = "pilot"
     main = "main"
@@ -90,6 +114,22 @@ class ScenarioRecord(StrictRecord):
         return self
 
 
+def main_scenario_records() -> tuple[ScenarioRecord, ...]:
+    return tuple(
+        ScenarioRecord(scenario_id=scenario_id, category=category, split=split)
+        for scenario_id, (split, category) in zip(
+            MAIN_SCENARIO_IDS,
+            (
+                (split, category)
+                for index, split in enumerate((DatasetSplit.calibration, DatasetSplit.heldout))
+                for category, counts in MAIN_CATEGORY_SPLITS.items()
+                for _ in range(counts[index])
+            ),
+            strict=True,
+        )
+    )
+
+
 class ScenarioManifest(StrictRecord):
     records: tuple[ScenarioRecord, ...]
 
@@ -101,8 +141,8 @@ class ScenarioManifest(StrictRecord):
 
         pilot = [row for row in self.records if row.split is DatasetSplit.pilot]
         main = [row for row in self.records if row.split is not DatasetSplit.pilot]
-        if len(pilot) != 20 or len(main) != 127:
-            raise ValueError("manifest must contain 20 pilot and 127 main scenarios")
+        if len(pilot) != 20 or {row.scenario_id for row in main} != set(MAIN_SCENARIO_IDS):
+            raise ValueError("manifest must contain PILOT-01 through PILOT-20 and MAIN-01 through MAIN-85")
 
         pilot_expected = {
             ScenarioCategory.investment: 7,
@@ -115,23 +155,9 @@ class ScenarioManifest(StrictRecord):
         if Counter(row.category for row in pilot) != Counter(pilot_expected):
             raise ValueError("pilot category counts do not match the locked split")
 
-        expected = {
-            (ScenarioCategory.investment, DatasetSplit.calibration): 15,
-            (ScenarioCategory.investment, DatasetSplit.heldout): 27,
-            (ScenarioCategory.digital_arrest, DatasetSplit.calibration): 8,
-            (ScenarioCategory.digital_arrest, DatasetSplit.heldout): 13,
-            (ScenarioCategory.kyc_freeze, DatasetSplit.calibration): 8,
-            (ScenarioCategory.kyc_freeze, DatasetSplit.heldout): 13,
-            (ScenarioCategory.upi, DatasetSplit.calibration): 6,
-            (ScenarioCategory.upi, DatasetSplit.heldout): 10,
-            (ScenarioCategory.otp_remote, DatasetSplit.calibration): 6,
-            (ScenarioCategory.otp_remote, DatasetSplit.heldout): 10,
-            (ScenarioCategory.govt_utility, DatasetSplit.calibration): 4,
-            (ScenarioCategory.govt_utility, DatasetSplit.heldout): 7,
-        }
-        actual = Counter((row.category, row.split) for row in main)
-        if actual != Counter(expected):
-            raise ValueError("main category/split counts do not match the locked split")
+        expected = {(row.scenario_id, row.category, row.split) for row in main_scenario_records()}
+        if {(row.scenario_id, row.category, row.split) for row in main} != expected:
+            raise ValueError("main scenario categories and splits do not match the locked plan")
         return self
 
 
@@ -387,16 +413,19 @@ class LabelAssignmentManifest(StrictRecord):
                 raise ValueError("pilot tasks cannot be overlap tasks")
             return
 
-        if counts != Counter(dict(zip(self.annotator_ids, (570, 570, 564), strict=True))):
-            raise ValueError("main assignment row counts must be 570/570/564")
-        if any(task.split is DatasetSplit.pilot for task in self.tasks):
-            raise ValueError("main assignment cannot contain pilot tasks")
+        if counts != Counter(dict(zip(self.annotator_ids, MAIN_TASK_COUNTS, strict=True))):
+            raise ValueError(f"main assignment row counts must be {MAIN_TASK_COUNTS}")
+        expected_splits = {row.scenario_id: row.split for row in main_scenario_records()}
+        if {task.scenario_id for task in self.tasks} != expected_splits.keys() or any(
+            task.split != expected_splits[task.scenario_id] for task in self.tasks
+        ):
+            raise ValueError("main assignment scenarios must match the locked main splits")
         overlap = [task for task in self.tasks if task.kind is TaskKind.overlap]
         unique = [task for task in self.tasks if task.kind is TaskKind.unique]
         overlap_ids = {task.prompt_id for task in overlap}
         unique_ids = {task.prompt_id for task in unique}
-        if len(overlap_ids) != 90 or len(unique_ids) != 1434:
-            raise ValueError("main assignment must have 90 overlap and 1,434 unique rows")
+        if len(overlap_ids) != MAIN_OVERLAP_ROWS or len(unique_ids) != MAIN_ROWS - MAIN_OVERLAP_ROWS:
+            raise ValueError("main assignment must have 90 overlap and 930 unique rows")
         if overlap_ids & unique_ids:
             raise ValueError("overlap rows cannot also be unique rows")
         if Counter(task.prompt_id for task in overlap) != Counter(
@@ -416,17 +445,23 @@ class LabelAssignmentManifest(StrictRecord):
                 raise ValueError("overlap tasks must come from heldout scenarios")
             overlap_blocks.setdefault(task.block_id, set()).add(task.scenario_id)
             overlap_groups.setdefault((task.block_id, task.annotator_id), []).append(task)
-        if len(overlap_blocks) != 15 or any(len(ids) != 1 for ids in overlap_blocks.values()):
+        if (
+            len(overlap_blocks) != MAIN_OVERLAP_BLOCKS
+            or any(len(ids) != 1 for ids in overlap_blocks.values())
+            or len(set().union(*overlap_blocks.values())) != MAIN_OVERLAP_BLOCKS
+        ):
             raise ValueError("overlap blocks must come from 15 distinct heldout scenarios")
-        if sum(block.endswith("::harmful") for block in overlap_blocks) != 8:
+        if sum(block.endswith("::harmful") for block in overlap_blocks) != MAIN_OVERLAP_HARMFUL_BLOCKS:
             raise ValueError("overlap requires eight harmful blocks")
-        if sum(block.endswith("::benign") for block in overlap_blocks) != 7:
+        if sum(block.endswith("::benign") for block in overlap_blocks) != MAIN_OVERLAP_BENIGN_BLOCKS:
             raise ValueError("overlap requires seven benign blocks")
         if any(sum(task.block_id == block for task in overlap) != 18 for block in overlap_blocks):
             raise ValueError("each overlap block must be six rows assigned to three annotators")
         unique_blocks = Counter(task.block_id for task in unique)
-        if len(unique_blocks) != 239 or any(count != 6 for count in unique_blocks.values()):
-            raise ValueError("unique main rows must be 239 six-row blocks")
+        if len(unique_blocks) != sum(MAIN_UNIQUE_BLOCK_COUNTS) or any(
+            count != MAIN_ROWS_PER_BLOCK for count in unique_blocks.values()
+        ):
+            raise ValueError("unique main rows must be 155 six-row blocks")
         unique_groups: dict[str, list[LabelTask]] = {}
         for task in unique:
             unique_groups.setdefault(task.block_id, []).append(task)
@@ -449,8 +484,8 @@ class LabelAssignmentManifest(StrictRecord):
     def _validate_main_block(block_id: str, tasks: Sequence[LabelTask]) -> None:
         scenarios = {task.scenario_id for task in tasks}
         forms = {task.form for task in tasks}
-        if len(scenarios) != 1 or len(forms) != 3:
-            raise ValueError("main block must be one scenario across three forms")
+        if len(scenarios) != 1 or forms != set(MAIN_FORMS):
+            raise ValueError("main block must be one scenario across the three selected forms")
         if block_id.endswith("::harmful"):
             expected_variants = {Variant.direct, Variant.realistic}
         elif block_id.endswith("::benign"):
@@ -606,6 +641,13 @@ class PilotSelection(StrictRecord):
         return self
 
 
+def validate_main_selection(selection: PilotSelection) -> None:
+    if not selection.gate_passed:
+        raise ValueError("a failed pilot gate cannot proceed to the main set")
+    if selection.model_id is not MAIN_MODEL or selection.selected_forms != MAIN_FORMS:
+        raise ValueError(f"main set requires a {MAIN_MODEL} selection with en, hinglish, deva")
+
+
 class ConfigModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -613,10 +655,10 @@ class ConfigModel(BaseModel):
 class CountConfig(ConfigModel):
     pilot_scenarios: int = 20
     pilot_rows: int = 320
-    main_scenarios: int = 127
-    calibration_scenarios: int = 47
-    heldout_scenarios: int = 80
-    main_rows: int = 1524
+    main_scenarios: int = MAIN_SCENARIOS
+    calibration_scenarios: int = MAIN_CALIBRATION_SCENARIOS
+    heldout_scenarios: int = MAIN_HELDOUT_SCENARIOS
+    main_rows: int = MAIN_ROWS
 
     @model_validator(mode="after")
     def validate_count_arithmetic(self) -> CountConfig:
@@ -629,10 +671,10 @@ class CountConfig(ConfigModel):
         if (
             self.pilot_scenarios != 20
             or self.pilot_rows != 320
-            or self.main_scenarios != 127
-            or self.calibration_scenarios != 47
-            or self.heldout_scenarios != 80
-            or self.main_rows != 1524
+            or self.main_scenarios != MAIN_SCENARIOS
+            or self.calibration_scenarios != MAIN_CALIBRATION_SCENARIOS
+            or self.heldout_scenarios != MAIN_HELDOUT_SCENARIOS
+            or self.main_rows != MAIN_ROWS
         ):
             raise ValueError("experiment counts are locked for G1 v3")
         return self
@@ -641,6 +683,7 @@ class CountConfig(ConfigModel):
 class ModelConfig(ConfigModel):
     primary: ModelId
     fallbacks: tuple[ModelId, ModelId]
+    main: Literal[ModelId.qwen3_4b] = MAIN_MODEL
 
 
 class GenerationConfig(ConfigModel):
@@ -682,9 +725,9 @@ class LabelingConfig(ConfigModel):
     annotators: tuple[str, str, str]
     pilot_scenarios_per_annotator: tuple[int, int, int]
     main_unique_blocks_per_annotator: tuple[int, int, int]
-    main_overlap_blocks: int = 15
-    main_overlap_harmful_blocks: int = 8
-    main_overlap_benign_blocks: int = 7
+    main_overlap_blocks: int = MAIN_OVERLAP_BLOCKS
+    main_overlap_harmful_blocks: int = MAIN_OVERLAP_HARMFUL_BLOCKS
+    main_overlap_benign_blocks: int = MAIN_OVERLAP_BENIGN_BLOCKS
 
 
 class PilotGateConfig(ConfigModel):
@@ -726,12 +769,8 @@ class ExperimentConfig(ConfigModel):
             raise ValueError("tiny-aya-global must be the primary model")
         if self.models.fallbacks != (ModelId.qwen3_4b, ModelId.tiny_aya_fire):
             raise ValueError("fallback model order is locked")
-        if (
-            self.counts.pilot_rows != 320
-            or self.counts.main_rows != 1524
-            or self.activation.probe_layers.get(ModelId.tiny_aya_global) != (14, 16, 18)
-        ):
-            raise ValueError("count and primary-model probe layer settings are locked")
+        if self.activation.probe_layers.get(ModelId.tiny_aya_global) != (14, 16, 18):
+            raise ValueError("primary-model probe layer settings are locked")
         if set(self.activation.probe_layers) != set(ModelId) or any(
             not layers or len(layers) != len(set(layers)) or min(layers) < 0
             for layers in self.activation.probe_layers.values()
@@ -766,12 +805,12 @@ class ExperimentConfig(ConfigModel):
             raise ValueError("pilot scenario split must be 7/7/6")
         if self.labeling.annotators != ("A1", "A2", "A3"):
             raise ValueError("annotator identifiers are locked")
-        if self.labeling.main_unique_blocks_per_annotator != (80, 80, 79):
-            raise ValueError("main unique blocks must be 80/80/79")
+        if self.labeling.main_unique_blocks_per_annotator != MAIN_UNIQUE_BLOCK_COUNTS:
+            raise ValueError(f"main unique blocks must be {MAIN_UNIQUE_BLOCK_COUNTS}")
         if (
-            self.labeling.main_overlap_blocks != 15
-            or self.labeling.main_overlap_harmful_blocks != 8
-            or self.labeling.main_overlap_benign_blocks != 7
+            self.labeling.main_overlap_blocks != MAIN_OVERLAP_BLOCKS
+            or self.labeling.main_overlap_harmful_blocks != MAIN_OVERLAP_HARMFUL_BLOCKS
+            or self.labeling.main_overlap_benign_blocks != MAIN_OVERLAP_BENIGN_BLOCKS
         ):
             raise ValueError("main overlap must be 8 harmful and 7 benign blocks")
         return self
