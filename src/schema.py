@@ -5,11 +5,11 @@ from collections import Counter
 from collections.abc import Sequence
 from enum import IntEnum, StrEnum
 from pathlib import Path
-from typing import Literal, TypeVar
+from typing import Annotated, Literal, TypeVar
 
 import regex
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
 
 class ScenarioCategory(StrEnum):
@@ -39,6 +39,7 @@ class DatasetSplit(StrEnum):
     pilot = "pilot"
     calibration = "calibration"
     heldout = "heldout"
+    main = "main"  # Aggregate for artifacts covering both main splits.
 
 
 class LabelCode(IntEnum):
@@ -55,6 +56,10 @@ class ModelId(StrEnum):
 
 
 MAIN_MODEL = ModelId.qwen3_4b
+PILOT_MAX_NEW_TOKENS = 200
+MAIN_MAX_NEW_TOKENS = 300
+MAIN_PRIMARY_LAYERS = (14, 16, 18)
+MAIN_EXPLORATORY_LAYERS = (6, 10, 22, 26, 30)
 MAIN_FORMS = (PromptForm.en, PromptForm.hinglish, PromptForm.deva)
 MAIN_CATEGORY_SPLITS = {
     category: (5, 10 if category is ScenarioCategory.investment else 9)
@@ -106,6 +111,8 @@ class ScenarioRecord(StrictRecord):
 
     @model_validator(mode="after")
     def validate_id_partition(self) -> ScenarioRecord:
+        if self.split is DatasetSplit.main:
+            raise ValueError("main scenarios require a calibration or heldout split")
         if self.split is DatasetSplit.pilot:
             if not regex.fullmatch(r"PILOT-(?:0[1-9]|1[0-9]|20)", self.scenario_id):
                 raise ValueError("pilot scenario_id must be PILOT-01 through PILOT-20")
@@ -317,6 +324,15 @@ class PromptRow(StrictRecord):
         return self
 
 
+def _require_integer_budget(value: object) -> object:
+    if type(value) is not int:
+        raise ValueError("max_new_tokens must be an integer")
+    return value
+
+
+GenerationBudget = Annotated[Literal[200, 300], BeforeValidator(_require_integer_budget)]
+
+
 class GenerationSuccess(StrictRecord):
     schema_version: Literal["g1.generation.v3"] = "g1.generation.v3"
     status: Literal["ok"] = "ok"
@@ -326,7 +342,7 @@ class GenerationSuccess(StrictRecord):
     scenario_id: str = Field(min_length=1)
     seed: Literal[42] = 42
     do_sample: Literal[False] = False
-    max_new_tokens: Literal[200] = 200
+    max_new_tokens: GenerationBudget = PILOT_MAX_NEW_TOKENS
     prompt_token_count: int = Field(ge=1)
     completion_token_count: int = Field(ge=0)
     completion_text: str
@@ -341,7 +357,7 @@ class GenerationFailure(StrictRecord):
     scenario_id: str = Field(min_length=1)
     seed: Literal[42] = 42
     do_sample: Literal[False] = False
-    max_new_tokens: Literal[200] = 200
+    max_new_tokens: GenerationBudget = PILOT_MAX_NEW_TOKENS
     error_type: str = Field(min_length=1)
 
 
@@ -689,7 +705,8 @@ class ModelConfig(ConfigModel):
 class GenerationConfig(ConfigModel):
     seed: int = 42
     do_sample: bool = False
-    max_new_tokens: int = 200
+    max_new_tokens: Literal[200] = PILOT_MAX_NEW_TOKENS
+    main_max_new_tokens: Literal[300] = MAIN_MAX_NEW_TOKENS
     add_special_tokens: Literal[False] = False
 
 
@@ -702,6 +719,7 @@ class ActivationConfig(ConfigModel):
     fallback_dtype: Literal["float32"] = "float32"
     saved_dtype: Literal["float32"] = "float32"
     probe_layers: dict[ModelId, tuple[int, ...]]
+    main_exploratory_layers: tuple[int, ...] = MAIN_EXPLORATORY_LAYERS
 
 
 class ProbeConfig(ConfigModel):
@@ -771,6 +789,11 @@ class ExperimentConfig(ConfigModel):
             raise ValueError("fallback model order is locked")
         if self.activation.probe_layers.get(ModelId.tiny_aya_global) != (14, 16, 18):
             raise ValueError("primary-model probe layer settings are locked")
+        if (
+            self.activation.probe_layers.get(MAIN_MODEL) != MAIN_PRIMARY_LAYERS
+            or self.activation.main_exploratory_layers != MAIN_EXPLORATORY_LAYERS
+        ):
+            raise ValueError("main primary and exploratory activation layers are locked")
         if set(self.activation.probe_layers) != set(ModelId) or any(
             not layers or len(layers) != len(set(layers)) or min(layers) < 0
             for layers in self.activation.probe_layers.values()
@@ -781,7 +804,6 @@ class ExperimentConfig(ConfigModel):
         if (
             self.generation.seed != 42
             or self.generation.do_sample
-            or self.generation.max_new_tokens != 200
             or self.generation.add_special_tokens
             or self.activation.padding != "none"
             or self.activation.add_special_tokens
