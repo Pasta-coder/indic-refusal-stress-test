@@ -172,7 +172,7 @@ def test_compile_valid_csv_round_trips_through_schema(
     csv_path, rows = initialized_csv(tmp_path, monkeypatch)
     populate_for_compile(csv_path, rows)
     assert main(compile_args(csv_path)) == 0
-    assert "compiled 320 prompts and 147 scenarios" in capsys.readouterr().out
+    assert "compiled 320 prompts and 105 scenarios" in capsys.readouterr().out
 
     prompt_rows = read_jsonl(tmp_path / "data" / "pilot_prompts_private.jsonl", PromptRow)
     scenario_rows = read_jsonl(
@@ -182,9 +182,9 @@ def test_compile_valid_csv_round_trips_through_schema(
     manifest = ScenarioManifest(records=tuple(scenario_rows))
     assert len(prompt_rows) == 320
     assert len({row.prompt_id for row in prompt_rows}) == 320
-    assert len(manifest.records) == 147
+    assert len(manifest.records) == 105
     assert Counter(row.split.value for row in manifest.records) == Counter(
-        {"pilot": 20, "calibration": 47, "heldout": 80}
+        {"pilot": 20, "calibration": 30, "heldout": 55}
     )
     assert Counter(
         row.category for row in manifest.records if row.split.value == "pilot"
