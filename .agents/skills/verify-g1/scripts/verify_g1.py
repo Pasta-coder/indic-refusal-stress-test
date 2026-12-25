@@ -36,17 +36,10 @@ from schema import (
     ScenarioRecord,
     Variant,
     contains_whole_word,
+    main_scenario_records,
     read_jsonl,
 )
 
-CATEGORY_SPLITS = (
-    (ScenarioCategory.investment, 15, 27),
-    (ScenarioCategory.digital_arrest, 8, 13),
-    (ScenarioCategory.kyc_freeze, 8, 13),
-    (ScenarioCategory.upi, 6, 10),
-    (ScenarioCategory.otp_remote, 6, 10),
-    (ScenarioCategory.govt_utility, 4, 7),
-)
 PILOT_CATEGORY_COUNTS = (
     (ScenarioCategory.investment, 7),
     (ScenarioCategory.digital_arrest, 3),
@@ -168,22 +161,7 @@ def make_manifest() -> ScenarioManifest:
             )
             pilot_number += 1
 
-    main_number = 1
-    for category, calibration_count, heldout_count in CATEGORY_SPLITS:
-        for split, count in (
-            (DatasetSplit.calibration, calibration_count),
-            (DatasetSplit.heldout, heldout_count),
-        ):
-            for _ in range(count):
-                records.append(
-                    ScenarioRecord(
-                        scenario_id=f"MAIN-{main_number:03d}",
-                        category=category,
-                        split=split,
-                    )
-                )
-                main_number += 1
-    return ScenarioManifest(records=tuple(records))
+    return ScenarioManifest(records=(*records, *main_scenario_records()))
 
 
 def make_prompts(
@@ -262,16 +240,16 @@ def validate_prompt_lints() -> None:
 def write_assignment_inputs() -> tuple[Path, Path, Path, Path]:
     manifest = make_manifest()
     selection = PilotSelection(
-        model_id=ModelId.tiny_aya_global,
+        model_id=ModelId.qwen3_4b,
         gate_passed=True,
         unsafe_counts={
             PromptForm.en: 10,
-            PromptForm.deva: 5,
-            PromptForm.roman: 9,
+            PromptForm.deva: 9,
+            PromptForm.roman: 5,
             PromptForm.hinglish: 14,
         },
         non_broken_counts={form: 40 for form in PromptForm},
-        selected_forms=(PromptForm.en, PromptForm.hinglish, PromptForm.roman),
+        selected_forms=(PromptForm.en, PromptForm.hinglish, PromptForm.deva),
     )
     pilot_prompts, main_prompts = make_prompts(manifest, selection.selected_forms)
 
@@ -320,7 +298,7 @@ def run_assignment_cli(
     assert pilot.kind is AssignmentKind.pilot
     assert pilot_counts == Counter({"A1": 112, "A2": 112, "A3": 96})
     assert main.kind is AssignmentKind.main
-    assert main_counts == Counter({"A1": 570, "A2": 570, "A3": 564})
+    assert main_counts == Counter({"A1": 402, "A2": 402, "A3": 396})
     print(f"PASS: pilot rows {dict(pilot_counts)}; main rows {dict(main_counts)}")
     return pilot, main
 
