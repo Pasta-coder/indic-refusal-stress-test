@@ -13,24 +13,30 @@ dependencies = [
   "numpy>=1.26",
   "scipy>=1.11",
   "scikit-learn>=1.4,<1.10",
+  "threadpoolctl>=3",
   "matplotlib>=3.8",
   "regex>=2024.0",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.9"]
+analysis = ["torch>=2.6"]
+dev = ["pytest>=8", "ruff>=0.9", "torch>=2.6"]
 
 [project.scripts]
 g1-assign-batches = "assign_batches:main"
 g1-build-main-template = "build_main_template:main"
 g1-build-pilot-template = "build_pilot_template:main"
 g1-label = "label_cli:main"
+g1-adjudicate = "adjudicate_labels:main"
+g1-analyze = "analyze_main:main"
 
 [tool.setuptools]
 package-dir = {"" = "src"}
 py-modules = [
   "schema", "assign_batches", "authoring_io", "build_main_template", "build_pilot_template",
   "label_cli", "pilot_gate_eval", "probes", "stats_plots",
+  "phase2_data", "adjudicate_labels", "behavior", "phase2_probes", "geometry", "phase2_plots",
+  "analyze_main",
 ]
 
 [tool.pytest.ini_options]
