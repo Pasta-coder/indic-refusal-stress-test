@@ -37,6 +37,8 @@ py-modules = [
   "label_cli", "pilot_gate_eval", "probes", "stats_plots",
   "phase2_data", "adjudicate_labels", "behavior", "phase2_probes", "geometry", "phase2_plots",
   "analyze_main",
+  "posthoc_audit", "steering_common", "export_steering_bundle", "steering_runtime",
+  "assign_steering_batches", "analyze_steering",
 ]
 
 [tool.pytest.ini_options]
